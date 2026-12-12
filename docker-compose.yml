@@ -2,8 +2,7 @@
 # Two CPUs by default:
 #   s7-1516   CPU 1516-3 PN/DP  172.30.0.41:102 / :4840   host 102 / 4941     UI 7041
 #   s7-1215c  CPU 1215C         172.30.0.42:102 / :4840   host 10242 / 4942   UI 7042
-# Runs alone:      docker compose -f apps/s7-siemens/docker-compose.yml up -d --build   (from sims/)
-# With every app:  docker compose up -d --build                                         (from sims/)
+# Runs alone:      docker compose up -d --build   (from source, for development; the installer uses install/docker-compose.yml)
 #
 # Clients on the plant-floor network (the Fuuz gateway) use the device IP and port 102, rack 0,
 # slot 1 (or 0) for S7comm, or opc.tcp://172.30.0.41:4840 (opc.tcp://s7-1516:4840) for OPC UA
@@ -14,8 +13,8 @@
 # `node`, so the sysctl below lets it bind port 102 inside its own network namespace.
 
 x-s7: &s7
-  build: { context: ../.., dockerfile: apps/s7-siemens/Dockerfile }
-  image: plant-sim/s7-siemens:0.1.0
+  build: .
+  image: plant-sim-s7-siemens:dev
   sysctls: { net.ipv4.ip_unprivileged_port_start: 0 }
   restart: unless-stopped
 
@@ -24,7 +23,7 @@ services:
     <<: *s7
     hostname: s7-1516
     environment:
-      SIM_ALLOWED_ORIGINS: ${SIM_ALLOWED_ORIGINS:-}   # core/API.md § Access
+      SIM_ALLOWED_ORIGINS: ${SIM_ALLOWED_ORIGINS:-}   # @fuuz-sims/sdk core/API.md § Access
       SIM_API_TOKEN: ${SIM_API_TOKEN:-}
       PRESET: ${S7_1516_PRESET:-siemens-1516-3pn}
       DEVICE_NAME: ${S7_1516_DEVICE_NAME:-}
@@ -46,7 +45,7 @@ services:
     <<: *s7
     hostname: s7-1215c
     environment:
-      SIM_ALLOWED_ORIGINS: ${SIM_ALLOWED_ORIGINS:-}   # core/API.md § Access
+      SIM_ALLOWED_ORIGINS: ${SIM_ALLOWED_ORIGINS:-}   # @fuuz-sims/sdk core/API.md § Access
       SIM_API_TOKEN: ${SIM_API_TOKEN:-}
       PRESET: ${S7_1215C_PRESET:-siemens-1215c}
       DEVICE_NAME: ${S7_1215C_DEVICE_NAME:-}

@@ -17,7 +17,7 @@ PRESET=siemens-1215c PROTOCOL_PORT=10242 OPCUA_PORT=4942 node src/main.mjs
 npm test                                           # nodeS7 + python-snap7 (sims/.venv-test) + raw frames + node-opcua client
 npm run make-preset                                # regenerate presets/ from tools/make-preset.mjs
 ```
-Docker (from `sims/`): `docker compose -f apps/s7-siemens/docker-compose.yml up -d --build` starts
+Docker (from `sims/`): `docker compose up -d --build            # from source, on the plant-floor network
 `s7-1516` (172.30.0.41, host 102, OPC UA 4941, UI 7041) and `s7-1215c` (172.30.0.42, host 10242, OPC UA 4942, UI 7042).
 On the plant-floor network the OPC UA endpoints are `opc.tcp://172.30.0.41:4840` and `opc.tcp://172.30.0.42:4840`.
 

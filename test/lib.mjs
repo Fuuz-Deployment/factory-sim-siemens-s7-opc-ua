@@ -20,10 +20,10 @@ export async function start(preset, { settings } = {}) {
 
 export const wait = ms => new Promise(r => setTimeout(r, ms));
 
-/* The python-snap7 venv (sims/.venv-test) or SIMS_PYTHON; null when absent (python tests skip). */
+/* The python-snap7 venv (.venv-test) or SIMS_PYTHON; null when absent (python tests skip). */
 export function python() {
   if (process.env.SIMS_PYTHON) { return process.env.SIMS_PYTHON; }
-  const root = fileURLToPath(new URL('../../../.venv-test/', import.meta.url));
+  const root = fileURLToPath(new URL('../.venv-test/', import.meta.url));
   for (const p of [path.join(root, 'Scripts', 'python.exe'), path.join(root, 'bin', 'python')]) { if (fs.existsSync(p)) { return p; } }
   return null;
 }
