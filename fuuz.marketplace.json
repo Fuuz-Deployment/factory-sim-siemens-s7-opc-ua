@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "factory-sim-siemens-s7-opc-ua",
+  "name": "Factory Sim Siemens S7 (OPC UA)",
+  "type": "app",
+  "tagline": "Devices and a live dashboard in Fuuz for the Siemens S7 PLCs (S7comm + OPC UA) simulator of the Factory Simulation Suite.",
+  "categories": [
+    "Manufacturing"
+  ],
+  "hosting": {
+    "cloud": {
+      "supported": true,
+      "minVersion": "",
+      "notes": "Needs the s7-siemens simulator and its device gateway, paired as sims-gateway"
+    },
+    "onprem": {
+      "supported": true,
+      "minVersion": "",
+      "notes": "Needs the s7-siemens simulator and its device gateway, paired as sims-gateway"
+    },
+    "edge": {
+      "supported": false,
+      "minVersion": "",
+      "notes": ""
+    }
+  },
+  "package": {
+    "asset": "*.fuuz"
+  },
+  "dependsOn": []
+}
