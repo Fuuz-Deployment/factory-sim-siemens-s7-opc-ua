@@ -15,7 +15,7 @@ realistic plant machines and business systems that run in Docker on your own com
 2. Pair the gateway once: open http://localhost:5990, sign in with your Fuuz email, password and domain, pick your
    tenant, keep the suggested gateway user email and click **Create/Log in user**. It pairs as `sims-gateway`.
 3. Install this package into the same tenant from the Fuuz Marketplace, or import
-   [plant-sim-siemens-s7-opc-ua-1.1.2.fuuz](https://github.com/Fuuz-Deployment/factory-sim-siemens-s7-opc-ua/releases/latest) from the latest release.
+   [Plant Sim Siemens S7 (OPC UA)@1.1.2.fuuz](Plant%20Sim%20Siemens%20S7%20(OPC%20UA)@1.1.2.fuuz) from this repo.
 4. Give yourself the **Plant Simulators** role, then open **Siemens S7 Dashboard**. The simulator's own page (from the launch panel at
    http://localhost:7990) walks through the same steps under **Connect to Fuuz**.
 
@@ -29,4 +29,4 @@ realistic plant machines and business systems that run in Docker on your own com
 - Device subscriptions: 24
 
 Version 1.1.2. Built from [fuuz-plant-sim](https://github.com/Fuuz-Deployment/fuuz-plant-sim) and released with
-Factory Simulation Suite 0.3.6. For development, demos and training, not for production use.
+Factory Simulation Suite 0.3.7. For development, demos and training, not for production use.
