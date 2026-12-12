@@ -1,5 +1,5 @@
 {
-  "name": ".",
+  "name": "factory-sim-siemens-s7-opc-ua",
   "version": "1.2.0",
   "private": true,
   "type": "module",
@@ -22,6 +22,6 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Fuuz-Deployment/."
+    "url": "https://github.com/Fuuz-Deployment/factory-sim-siemens-s7-opc-ua"
   }
 }
