@@ -30,7 +30,16 @@
         "body": "Factory Sim Siemens S7 (OPC UA) Package adds the devices, data flows and Siemens S7 Dashboard, already pointed at this simulator."
       }
     ],
-    "screenshots": []
+    "screenshots": [
+      {
+        "file": "images/photo-1.jpg",
+        "caption": "Reference photo: breakers and drives in an electrical room. Photo: Troy Bridges on Unsplash."
+      },
+      {
+        "file": "images/photo-2.jpg",
+        "caption": "Reference photo: gauges and indicators on a control panel. Photo: iSawRed on Unsplash."
+      }
+    ]
   },
   "pricing": {
     "model": "free",
