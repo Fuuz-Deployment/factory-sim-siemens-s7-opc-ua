@@ -61,7 +61,10 @@ E-stop, guard door, low air, starved, blocked, PROFINET device failure, HMI batt
 | Setup Communication | PDU = min(request, preset cap), AmQ = min(request, preset); PDU reference echoed; pipelined jobs answered in order |
 | PUT/GET off | header error 0x81/0x04 on every read and write (0x83/0x04 on writes is a setting); SZL still answered |
 | Missing DB / past the end / optimized DB / write-protected DB / read-only tag | item 0x0A / 0x05 / 0x05 (setting: 0x0A) / 0x03 / 0x03 |
-| Reply larger than the PDU | header error 0x85/0x00 |
+| Reply or request larger than the PDU | header error 0x85/0x00 |
+| Malformed job (lengths past the frame, short item specs or write data) | header error 0x84/0x04, nothing written |
+| Write item touching several tags | all or nothing: a refused tag leaves the bytes and every tag unchanged |
+| More than 64 jobs queued on one connection | socket throttled; closed if still full after 500 ms |
 | T / C on a 1200 / 1500 | item 0x0A |
 | Unsupported job or userdata service | header error 0x81/0x04 / userdata error 0x8104 |
 | Unknown SZL / index | userdata error 0xD401 / 0xD402 |
@@ -74,11 +77,15 @@ Faults: power off closes port 102, comm loss and flapping drop connections, refu
 error (header 0x8500). Scenarios: CPU STOP, PUT/GET off, client on the wrong slot, network flap, drive
 fault, E-stop.
 
+Refused writes are counted per address (first one logged at once, then one summary line per 10 s);
+counts, malformed / oversize requests and per-connection queues: `GET /api/s7/status`.
+
 ## OPC UA (the CPU's own server)
 On for the 1500 and 1200 presets (`settings.opcua`; off on the 315, which has no OPC UA server). Endpoint
 `opc.tcp://<host>:4840` (`OPCUA_PORT`), security None, anonymous. Values come from the same memory
 image as S7comm, so a PUT/GET write shows over OPC UA and an OPC UA write (writable tags: DB30 Recipe,
 HMI command bits, ...) shows over S7comm. Power off / comm loss close or cut the endpoint with port 102.
+Tag table changes update the address space in place: subscriptions on unchanged nodes carry on.
 
 TIA Portal layout: Objects > `<device name>` (`ns=3;s=PLC`) > `DataBlocksGlobal` > `"Line"` ..., and
 `Inputs` / `Outputs` / `Memory` for I / Q / M tags. Node ids in **ns=3**

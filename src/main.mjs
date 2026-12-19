@@ -12,6 +12,7 @@ import { LineModel } from './line.mjs';
 import { S7_TYPES, extentOf } from './s7/types.mjs';
 import { AREA_OF } from './s7/memory.mjs';
 import { startOpcua, opcuaEnabled } from './opcua/index.mjs';
+import { RejectLog } from './s7/rejects.mjs';
 
 const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const PROTOCOL_PORT = +(process.env.PROTOCOL_PORT || 102);
@@ -60,6 +61,7 @@ export const meta = {
     { key: 'maxPdu', label: 'Max PDU', type: 'number', hint: 'Negotiated = min(request, this): 1500 960, 1200 240 (FW ≤ 3) / 480, 300 240' },
     { key: 'amq', label: 'Max parallel jobs (AmQ)', type: 'number' },
     { key: 'maxConnections', label: 'Max connections', type: 'number' },
+    { key: 'writeRangeCheck', label: 'Refuse out-of-range writes', type: 'bool', hint: 'Off (as a real CPU): any value the S7 type holds is taken. On: a client write outside the tag range is refused (S7comm item 0x03, OPC UA BadOutOfRange)' },
     { key: 'optimizedDbError', label: 'Optimized DB item error', type: 'select', options: [{ value: 5, label: '0x05 address out of range' }, { value: 10, label: '0x0A object does not exist' }], hint: 'Unconfirmed on real CPUs' }
   ],
   endpoints: () => [{ label: 'S7comm (ISO-on-TCP)', url: `${ADVERTISE}:${ADVERTISE_PORT}  rack 0, slot ${''}` }],
@@ -110,6 +112,7 @@ export function validateSettings(raw, cfg) {
   const e = [];
   if (!['1500', '1200', '300'].includes(String(s.family))) { e.push('family must be 1500, 1200 or 300'); }
   if (s.opcua !== undefined && s.opcua !== null && typeof s.opcua !== 'boolean') { e.push('opcua must be true or false'); }
+  if (s.writeRangeCheck !== undefined && s.writeRangeCheck !== null && typeof s.writeRangeCheck !== 'boolean') { e.push('writeRangeCheck must be true or false'); }
   if (!['8104', '8304'].includes(String(s.putGetWriteError))) { e.push('putGetWriteError must be 8104 or 8304'); }
   if (!['dr', 'close', 'accept'].includes(s.wrongSlot)) { e.push('wrongSlot must be dr, close or accept'); }
   if (!(Array.isArray(s.allowedSlots) && s.allowedSlots.every(x => Number.isInteger(+x) && +x >= 0 && +x <= 31))) { e.push('allowedSlots must be a list of slot numbers 0..31'); }
@@ -141,6 +144,8 @@ export function validateSettings(raw, cfg) {
 
 export async function main(overrides = {}) {
   let simRef = null;
+  let server = null, opcua = null;
+  const rejects = new RejectLog();
   const vctx = { tags: () => (simRef ? simRef.tags() : []), family: () => (simRef ? String(simRef.cfg.settings.family || '1500') : null) };
   const ctx = await startSim({
     app: { id: 's7-siemens', title: 'Siemens S7 simulator', protocol: 'S7comm', version: pkg.version },
@@ -155,13 +160,18 @@ export async function main(overrides = {}) {
         ...(opcuaEnabled(sim.cfg.settings) ? [{ label: 'OPC UA (CPU server, ns=3)', url: `opc.tcp://${ADVERTISE}:${OPCUA_ADVERTISE_PORT}` }] : [])
       ]
     },
+    /* GET /api/s7/status: refused writes per address, malformed / oversize request counts, per-connection queues */
+    routes: route => {
+      route('GET', '/api/s7/status', () => ({ ...(server ? server.status() : { rejectedWrites: rejects.status() }), opcua: { running: !!opcua?.running, endpoint: opcua?.endpointUrl || null } }));
+    },
     ...overrides
   });
   simRef = ctx.sim;
   const line = new LineModel(ctx.sim);
-  const server = await startServer(ctx.sim, { port: overrides.protocolPort ?? PROTOCOL_PORT, host: overrides.protocolHost });
+  server = await startServer(ctx.sim, { port: overrides.protocolPort ?? PROTOCOL_PORT, host: overrides.protocolHost, rejects });
   const env = overrides.env || process.env;
-  const opcua = await startOpcua(ctx.sim, server.memory, {
+  opcua = await startOpcua(ctx.sim, server.memory, {
+    rejects,
     port: overrides.opcuaPort ?? +(env.OPCUA_PORT || OPCUA_PORT), host: overrides.protocolHost, version: pkg.version,
     altHosts: [...new Set([os.hostname(), 'localhost', '127.0.0.1', 'host.docker.internal', ...list(env.OPCUA_ALT_HOSTS)])],
     advertised: [...new Set(list(env.OPCUA_ADVERTISED_ENDPOINTS))],

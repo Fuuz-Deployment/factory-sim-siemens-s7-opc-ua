@@ -9,6 +9,13 @@
  * ("service not implemented on the module"), which is what a 1200 / 1500 returns for services it
  * does not offer over S7comm.
  *
+ * Robustness (PROTOCOL.md §7): a job whose header lengths do not match the frame, or whose
+ * parameter / data sections are too short for the items it declares, answers header error 0x84/0x04
+ * and changes nothing; a job larger than the negotiated PDU answers 0x85/0x00. Each connection
+ * queues at most QUEUE_MAX jobs: past that the socket stops reading (TCP back-pressure), and if the
+ * queue stays full for ADMIT_MS the connection is closed. Refused writes are counted per address
+ * and logged rate-limited (../s7/rejects.mjs, GET /api/s7/status).
+ *
  * Per-preset behavior comes from sim.cfg.settings (see ../main.mjs SETTINGS_DEFAULTS): accepted
  * slots and what a wrong slot gets, PDU cap and AmQ, PUT/GET, connection limit, refused SZLs, the
  * error code for optimized DBs. Device faults come from sim.link().
@@ -16,6 +23,11 @@
 import net from 'node:net';
 import { Memory } from '../s7/memory.mjs';
 import { build as buildSzl, dtBytes } from '../s7/szl.mjs';
+import { RejectLog } from '../s7/rejects.mjs';
+
+/* per-connection job queue: most jobs waiting, and how long a full queue may stay full */
+export const QUEUE_MAX = 64;
+export const ADMIT_MS = 500;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const hex = b => Buffer.from(b).toString('hex').replace(/(..)/g, '$1 ').trim();
@@ -54,8 +66,12 @@ const UD_NODATA = Buffer.from([0x0A, 0x00, 0x00, 0x00]);
 
 /* ── server ─────────────────────────────────────────────────────────────────────────────── */
 
-export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 102), host = '0.0.0.0' } = {}) {
+/* a request whose sections do not hold what it declares */
+class Malformed extends Error {}
+
+export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 102), host = '0.0.0.0', rejects = new RejectLog(), queueMax = QUEUE_MAX, admitMs = ADMIT_MS } = {}) {
   const mem = new Memory(sim);
+  const stats = { malformed: 0, oversize: 0, queueFullCloses: 0 };
   let server = null;
   const conns = new Map();   /* socket -> state */
   let udSeq = 0;
@@ -134,18 +150,48 @@ export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 1
     if (pdu.length < 10 || pdu[0] !== 0x32) { log('error', c, 'not an S7 PDU, closing', hex(pdu.subarray(0, 32))); sock.destroy(); return; }
     const rosctr = pdu[1];
     const ref = pdu.readUInt16BE(4);
-    const plen = pdu.readUInt16BE(6), dlen = pdu.readUInt16BE(8);
-    const params = pdu.subarray(10, 10 + plen);
-    const data = pdu.subarray(10 + plen, 10 + plen + dlen);
+    /* ack-data headers (ROSCTR 2 / 3) are 12 bytes; requests are 10 */
+    const hl = rosctr === 0x02 || rosctr === 0x03 ? 12 : 10;
+    const plen = pdu.length >= hl ? pdu.readUInt16BE(6) : 0, dlen = pdu.length >= hl ? pdu.readUInt16BE(8) : 0;
+    const params = pdu.subarray(hl, hl + plen);
+    const data = pdu.subarray(hl + plen, hl + plen + dlen);
     c.client?.request();
     const l = sim.link();
     if (l.latencyMs) { await sleep(l.latencyMs); }
     if (!sim.link().up || sock.destroyed) { return; }
     let reply;
-    if (rosctr === 0x01) { reply = job(c, ref, params, data, l.error); } else if (rosctr === 0x07) { reply = userdata(c, ref, params, data, l.error); } else {
-      log('error', c, `unsupported ROSCTR 0x${rosctr.toString(16)}`); reply = ackData(ref, Buffer.alloc(0), Buffer.alloc(0), 0x81, 0x04);
+    try {
+      if (hl + plen + dlen > pdu.length || (rosctr === 0x01 && plen < 1)) {
+        throw new Malformed(`header says ${plen} parameter + ${dlen} data bytes, frame has ${pdu.length - hl}`);
+      }
+      const func = params[0];
+      if (rosctr === 0x01 && func !== 0xF0 && pdu.length > c.pdu) {
+        stats.oversize++;
+        reply = headerError(c, ref, func, 0x85, 0x00, `job of ${pdu.length} bytes exceeds the negotiated PDU ${c.pdu}`);
+      } else if (rosctr === 0x01) { reply = job(c, ref, params, data, l.error); } else if (rosctr === 0x07) { reply = userdata(c, ref, params, data, l.error); } else {
+        log('error', c, `unsupported ROSCTR 0x${rosctr.toString(16)}`); reply = ackData(ref, Buffer.alloc(0), Buffer.alloc(0), 0x81, 0x04);
+      }
+    } catch (e) {
+      /* a short or inconsistent request: answered, never left to time out (RangeError from a short buffer too) */
+      stats.malformed++;
+      const why = 'malformed request: ' + (e instanceof Malformed || e instanceof RangeError ? e.message : 'handler failed: ' + e.message);
+      if (!(e instanceof Malformed || e instanceof RangeError)) { console.error(`[${sim.app.id}] S7 handler: ${e.stack || e.message}`); }
+      log('error', c, why, hex(pdu.subarray(0, 48)));
+      c.client?.error(why);
+      reply = rosctr === 0x07 && params.length >= 8
+        ? userdataReply(ref, params[5] & 0x0F, params[6], { seq: params[7], err: 0x8404 }, UD_NODATA)
+        : ackData(ref, Buffer.alloc(0), Buffer.alloc(0), 0x84, 0x04);
     }
     if (reply && !sock.destroyed) { sock.write(dt(reply)); }
+  }
+
+  /* the 12-byte item specs a Read / Write Var declares: count byte, then count x 12 bytes */
+  function specs(p) {
+    const n = p[1];
+    if (p.length < 2) { throw new Malformed('no item count'); }
+    if (n === 0) { throw new Malformed('zero items'); }
+    if (p.length < 2 + n * 12) { throw new Malformed(`${n} items declared, parameter section holds ${Math.floor((p.length - 2) / 12)}`); }
+    return n;
   }
 
   function headerError(c, ref, func, cls, code, why) {
@@ -170,6 +216,7 @@ export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 1
   }
 
   function setup(c, ref, p) {
+    if (p.length < 8) { throw new Malformed(`Setup Communication parameters ${p.length} bytes, need 8`); }
     const amqCaller = p.readUInt16BE(2), amqCallee = p.readUInt16BE(4), pduReq = p.readUInt16BE(6);
     const cap = +(S().maxPdu || 480), amq = +(S().amq || 3);
     c.pdu = Math.min(pduReq, cap);
@@ -203,7 +250,7 @@ export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 1
 
   function read(c, ref, p) {
     if (!putGetOn()) { return headerError(c, ref, 0x04, 0x81, 0x04, 'Read Var refused: PUT/GET access not permitted'); }
-    const n = p[1];
+    const n = specs(p);
     const parts = [];
     const descs = [];
     let size = 14;
@@ -237,36 +284,49 @@ export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 1
       const code = String(S().putGetWriteError || '8104') === '8304' ? [0x83, 0x04] : [0x81, 0x04];
       return headerError(c, ref, 0x05, code[0], code[1], 'Write Var refused: PUT/GET access not permitted');
     }
-    const n = p[1];
-    const codes = [];
-    const descs = [];
+    const n = specs(p);
+    /* parse and bounds-check the whole request before touching memory: a malformed one changes nothing */
+    const items = [];
     let off = 0;
     for (let i = 0; i < n; i++) {
       const it = item(p.subarray(2 + i * 12, 14 + i * 12), true);
-      descs.push(it.desc);
       /* data item: reserved (1) | transport size (1) | length (2) | data | pad */
+      if (off + 4 > data.length) { throw new Malformed(`data section ends before item ${i + 1} of ${n} (${data.length} bytes)`); }
       const dts = data[off + 1], dl = data.readUInt16BE(off + 2);
       const bytes = LEN_IN_BYTES.has(dts) ? dl : Math.ceil(dl / 8);
-      const payload = data.subarray(off + 4, off + 4 + bytes);
+      if (off + 4 + bytes > data.length) { throw new Malformed(`item ${i + 1} of ${n} declares ${bytes} data bytes, ${data.length - off - 4} present`); }
+      items.push({ it, payload: data.subarray(off + 4, off + 4 + bytes) });
       off += 4 + bytes; if (i < n - 1 && bytes % 2) { off++; }
-      if (it.code) { codes.push(it.code); continue; }
-      const expect = it.bit !== undefined ? 1 : it.len;
-      if (payload.length !== expect) { codes.push(0x07); continue; }
-      codes.push(mem.write(it.area, it.db, it.start, Buffer.from(payload), it.bit));
     }
-    log('in', c, `Write Var ${n} item${n > 1 ? 's' : ''}: ${descs.join(', ')}`);
+    const codes = [];
+    for (const { it, payload } of items) {
+      if (it.code) { codes.push(it.code); rejected(c, it.desc, it.code, 'item not accepted'); continue; }
+      const expect = it.bit !== undefined ? 1 : it.len;
+      if (payload.length !== expect) { codes.push(0x07); rejected(c, it.desc, 0x07, `${payload.length} data bytes for a ${expect}-byte item`); continue; }
+      const r = mem.write(it.area, it.db, it.start, Buffer.from(payload), it.bit);
+      codes.push(r.code);
+      if (r.code !== 0xFF) { rejected(c, it.desc, r.code, r.why); }
+    }
+    log('in', c, `Write Var ${n} item${n > 1 ? 's' : ''}: ${items.map(x => x.it.desc).join(', ')}`);
     log(codes.every(x => x === 0xFF) ? 'out' : 'error', c, 'Write Var reply: ' + codes.map(x => (x === 0xFF ? 'OK' : '0x' + x.toString(16).padStart(2, '0'))).join(' '));
     return ackData(ref, Buffer.from([0x05, n]), Buffer.from(codes));
+  }
+
+  /* a refused write item: counted per address, console warning rate-limited */
+  function rejected(c, desc, code, why) {
+    rejects.add('S7comm', desc, `0x${code.toString(16).padStart(2, '0')} ${why || ''}`.trim());
   }
 
   /* ── userdata ── */
   function userdata(c, ref, p, data, injectError) {
     /* params: 00 01 12 len method type|group sub seq [dur last err(2)] */
+    if (p.length < 8) { throw new Malformed(`userdata parameters ${p.length} bytes, need 8`); }
     const method = p[4], tg = p[5], group = tg & 0x0F, sub = p[6], seq = p[7];
     if (injectError) { return userdataReply(ref, group, sub, { seq, err: 0x8500 }, UD_NODATA); }
     if (group === 4 && sub === 0x01) {
       /* follow-up for a fragmented list: method 0x12, the data-unit reference we handed out */
       if (method === 0x12 && p.length >= 12) { return szlNext(c, ref, seq); }
+      if (data.length < 8) { throw new Malformed(`Read SZL data ${data.length} bytes, need 8`); }
       const id = data.readUInt16BE(4), index = data.readUInt16BE(6);
       const r = buildSzl(id, index, szlCtx());
       const tag = `Read SZL 0x${id.toString(16).padStart(4, '0')} index 0x${index.toString(16).padStart(4, '0')}`;
@@ -307,12 +367,40 @@ export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 1
     const l = sim.link();
     if (!l.accept) { sock.destroy(); return; }
     sock.setNoDelay(true);
-    const c = { n: ++nconn, buf: Buffer.alloc(0), seg: [], frags: new Map(), pdu: 240, amq: [1, 1], cotp: false, chain: Promise.resolve() };
+    const c = { n: ++nconn, buf: Buffer.alloc(0), seg: [], frags: new Map(), pdu: 240, amq: [1, 1], cotp: false, queue: [], busy: false, held: false, admit: null };
     c.client = sim.clients.add({ protocol: 'S7comm', remote: `${sock.remoteAddress}:${sock.remotePort}`, kick: () => sock.destroy() });
     conns.set(sock, c);
-    sock.on('data', d => {
-      c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : d;
-      while (c.buf.length >= 4) {
+    /* jobs run one at a time, in order; at most queueMax wait. A full queue stops reading the socket */
+    const pump = () => {
+      if (c.busy || !c.queue.length || sock.destroyed) { return; }
+      c.busy = true;
+      const pdu = c.queue.shift();
+      onS7(sock, c, pdu).catch(e => { log('error', c, 'handler failed: ' + e.message); }).finally(() => {
+        c.busy = false;
+        if (c.held && c.queue.length < queueMax) {
+          c.held = false; clearTimeout(c.admit); c.admit = null;
+          sock.resume(); parse();
+        }
+        pump();
+      });
+    };
+    const enqueue = pdu => {
+      c.queue.push(pdu);
+      if (c.queue.length >= queueMax && !c.held) {
+        c.held = true; sock.pause();
+        c.admit = setTimeout(() => {
+          if (!c.held || sock.destroyed) { return; }
+          stats.queueFullCloses++;
+          const why = `request queue full (${queueMax} jobs) for ${admitMs} ms, closing`;
+          log('error', c, why); c.client?.error(why);
+          console.warn(`[${sim.app.id}] S7comm ${sock.remoteAddress}:${sock.remotePort}: ${why}`);
+          sock.destroy();
+        }, admitMs);
+      }
+      pump();
+    };
+    const parse = () => {
+      while (c.buf.length >= 4 && !c.held) {
         if (c.buf[0] !== 0x03) { log('error', c, 'bad TPKT version, closing'); sock.destroy(); return; }
         const len = c.buf.readUInt16BE(2);
         if (len < 7) { sock.destroy(); return; }
@@ -334,12 +422,17 @@ export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 1
           if (c.segBytes > 65536) { log('error', c, 'S7 PDU larger than 64 KB, closing'); sock.destroy(); return; }   /* segments without an end */
           if (frame[2] & 0x80) {                                         /* EOT: the S7 PDU is complete */
             const pdu = Buffer.concat(c.seg); c.seg = []; c.segBytes = 0;
-            c.chain = c.chain.then(() => onS7(sock, c, pdu)).catch(e => { log('error', c, 'handler failed: ' + e.message); });
+            enqueue(pdu);
           }
         }
       }
+    };
+    c.depth = () => c.queue.length + (c.busy ? 1 : 0);
+    sock.on('data', d => {
+      c.buf = c.buf.length ? Buffer.concat([c.buf, d]) : d;
+      parse();
     });
-    const done = () => { if (conns.delete(sock)) { c.client.close(); } };
+    const done = () => { clearTimeout(c.admit); c.queue.length = 0; if (conns.delete(sock)) { c.client.close(); } };
     sock.on('close', done);
     sock.on('error', done);
   };
@@ -367,7 +460,15 @@ export async function startServer(sim, { port = +(process.env.PROTOCOL_PORT || 1
   return {
     get port() { return port; },
     memory: mem,
+    rejects,
+    /* GET /api/s7/status */
+    status: () => ({
+      rejectedWrites: rejects.status(),
+      requests: { ...stats, queueMax, admitMs },
+      connections: [...conns.values()].filter(c => c.cotp).map(c => ({ client: c.client?.id || null, tsap: c.tsap, rack: c.rack, slot: c.slot, pdu: c.pdu, queued: c.depth(), held: c.held }))
+    }),
     close: async () => {
+      rejects.close();
       sim.off('link', onLink); sim.off('values', onValues); sim.off('values', onCtl); sim.off('structure', onStructure); sim.off('settings', onSettings); sim.off('run', onRun);
       await closeAll();
     }
