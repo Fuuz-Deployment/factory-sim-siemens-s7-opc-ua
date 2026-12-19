@@ -143,6 +143,12 @@ export function validateSettings(raw, cfg) {
 }
 
 export async function main(overrides = {}) {
+  /* the environment of this PLC: process.env, or the launcher's per-instance env (src/launch.mjs) */
+  const env = overrides.env || process.env;
+  const protocolPort = +(env.PROTOCOL_PORT || PROTOCOL_PORT);
+  const advertise = env.ADVERTISE_HOST || ADVERTISE;
+  const advertisePort = env.ADVERTISE_PORT || env.PROTOCOL_PORT || ADVERTISE_PORT;
+  const opcuaAdvertisePort = env.OPCUA_ADVERTISE_PORT || env.OPCUA_PORT || OPCUA_ADVERTISE_PORT;
   let simRef = null;
   let server = null, opcua = null;
   const rejects = new RejectLog();
@@ -156,8 +162,8 @@ export async function main(overrides = {}) {
     meta: {
       ...meta,
       endpoints: sim => [
-        { label: 'S7comm (ISO-on-TCP)', url: `${ADVERTISE}:${ADVERTISE_PORT}  rack 0, slot ${(sim.cfg.settings.allowedSlots || [1]).join(' or ')}` },
-        ...(opcuaEnabled(sim.cfg.settings) ? [{ label: 'OPC UA (CPU server, ns=3)', url: `opc.tcp://${ADVERTISE}:${OPCUA_ADVERTISE_PORT}` }] : [])
+        { label: 'S7comm (ISO-on-TCP)', url: `${advertise}:${advertisePort}  rack 0, slot ${(sim.cfg.settings.allowedSlots || [1]).join(' or ')}` },
+        ...(opcuaEnabled(sim.cfg.settings) ? [{ label: 'OPC UA (CPU server, ns=3)', url: `opc.tcp://${advertise}:${opcuaAdvertisePort}` }] : [])
       ]
     },
     /* GET /api/s7/status: refused writes per address, malformed / oversize request counts, per-connection queues */
@@ -168,8 +174,7 @@ export async function main(overrides = {}) {
   });
   simRef = ctx.sim;
   const line = new LineModel(ctx.sim);
-  server = await startServer(ctx.sim, { port: overrides.protocolPort ?? PROTOCOL_PORT, host: overrides.protocolHost, rejects });
-  const env = overrides.env || process.env;
+  server = await startServer(ctx.sim, { port: overrides.protocolPort ?? protocolPort, host: overrides.protocolHost, rejects });
   opcua = await startOpcua(ctx.sim, server.memory, {
     rejects,
     port: overrides.opcuaPort ?? +(env.OPCUA_PORT || OPCUA_PORT), host: overrides.protocolHost, version: pkg.version,

@@ -17,11 +17,12 @@ PRESET=siemens-1215c PROTOCOL_PORT=10242 OPCUA_PORT=4942 node src/main.mjs
 npm test                                           # nodeS7 + python-snap7 (.venv-test or SIMS_PYTHON) + raw frames + node-opcua client
 npm run make-preset                                # regenerate presets/ from tools/make-preset.mjs
 ```
-Node.js 22 or later; `npm ci` first. In the fuuz-sim app it runs the 1516 with `install/sim.json`'s environment:
-UI http://localhost:7041, S7comm on 102, OPC UA `opc.tcp://localhost:4941`. The Fuuz gateway runs in Docker and
-reaches it at `host.docker.internal` (OPC UA `opc.tcp://host.docker.internal:4941`). The 1215C and the 315 run from
-source with their presets, as above. Ports below 1024 (S7comm's 102) need extra rights on Linux; set
-`PROTOCOL_PORT` to a higher port there.
+Node.js 22 or later; `npm ci` first. `npm start` runs `src/launch.mjs`, which runs several PLCs in one process
+(`INSTANCES`, `<ID>_<NAME>` overrides; see the README). In the fuuz-sim app it runs two, with `install/sim.json`'s
+environment: `s7-1516` (UI http://localhost:7041, S7comm 102, OPC UA `opc.tcp://localhost:4941`) and `s7-1215c`
+(UI http://localhost:7042, S7comm 10242, OPC UA `opc.tcp://localhost:4942`). The Fuuz gateway runs in Docker and
+reaches them at `host.docker.internal`. Ports below 1024 (S7comm's 102) need extra rights on Linux; set the
+S7comm port to a higher one there.
 
 ## Presets
 | Preset | Persona | Slots | PDU / AmQ | OPC UA | Notes |

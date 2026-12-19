@@ -12,7 +12,7 @@
     },
     "description": [
       "Siemens S7-1500, S7-1200 and S7-300 CPUs on S7comm, with the CPU's OPC UA server.",
-      "This listing is Part 1 of 2: the simulator itself. It runs on your own computer in the fuuz-sim app, speaks its native protocol on ports 7041, 102, 4941, and has its own web page at http://localhost:7041 to watch it run and inject faults. Nothing is installed into Fuuz from this listing.",
+      "This listing is Part 1 of 2: the simulator itself. It runs on your own computer in the fuuz-sim app, speaks its native protocol on ports 7041, 102, 4941, 7042, 10242, 4942, and has its own web page at http://localhost:7041 to watch it run and inject faults. Nothing is installed into Fuuz from this listing.",
       "Part 2 is its Fuuz package, Factory Sim Siemens S7 (OPC UA) Package (https://marketplace.fuuz.com/apps/factory-pkg-siemens-s7-opc-ua). It adds 1 device, 24 device subscriptions, 3 data flows and 1 screen to your tenant, bound to the device gateway the suite pairs as sims-gateway. Install the simulator first, pair the gateway once, then install the package.",
       "The fuuz-sim app installs only the version Fuuz approved on this listing: the release has to come from the approved commit."
     ],
@@ -56,7 +56,7 @@
     "external": false,
     "externalDetail": "",
     "certs": "",
-    "notes": "It holds no credentials. Ports 7041, 102, 4941 listen only on your computer (localhost) by default. The fuuz-sim app downloads only the approved release."
+    "notes": "It holds no credentials. Ports 7041, 102, 4941, 7042, 10242, 4942 listen only on your computer (localhost) by default. The fuuz-sim app downloads only the approved release."
   },
   "install": {
     "prerequisites": [

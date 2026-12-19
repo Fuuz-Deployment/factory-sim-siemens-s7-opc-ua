@@ -6,7 +6,10 @@
   "ports": [
     7041,
     102,
-    4941
+    4941,
+    7042,
+    10242,
+    4942
   ],
   "short": "SiemensS7",
   "needs": [],
@@ -15,12 +18,15 @@
     "protocols"
   ],
   "env": {
-    "PRESET": "siemens-1516-3pn",
-    "PROTOCOL_PORT": "102",
+    "INSTANCES": "s7-1516,s7-1215c",
     "ADVERTISE_HOST": "localhost",
-    "ADVERTISE_PORT": "102",
-    "OPCUA_PORT": "4941",
-    "OPCUA_ADVERTISE_PORT": "4941"
+    "S7_1516_PRESET": "siemens-1516-3pn",
+    "S7_1516_PROTOCOL_PORT": "102",
+    "S7_1516_OPCUA_PORT": "4941",
+    "S7_1215C_PRESET": "siemens-1215c",
+    "S7_1215C_UI_PORT": "7042",
+    "S7_1215C_PROTOCOL_PORT": "10242",
+    "S7_1215C_OPCUA_PORT": "4942"
   },
   "fuuz": {
     "package": "Plant Sim Siemens S7 (OPC UA)",

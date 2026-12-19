@@ -1,7 +1,7 @@
 # s7-siemens: acceptance checklist
 
-Run on the host with the simulator on (the fuuz-sim app runs the 1516: S7comm 102, OPC UA 4941, UI 7041; run the
-1215C from source with `PRESET=siemens-1215c PROTOCOL_PORT=10242 OPCUA_PORT=4942 UI_PORT=7042 npm start`). Record
+Run on the host with the simulator on (the fuuz-sim app runs both: the 1516 on S7comm 102, OPC UA 4941, UI 7041,
+and the 1215C on S7comm 10242, OPC UA 4942, UI 7042). Record
 pass / fail and any difference from a real CPU. The Fuuz gateway runs in Docker and reaches them at
 `host.docker.internal`.
 
