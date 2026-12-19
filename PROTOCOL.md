@@ -18,6 +18,10 @@ COTP: CR is answered with CC (TPDU size and both TSAPs echoed as sent); DT frame
 until the EOT bit; a DR from the client closes the socket. A DT before CC, a bad TPKT version or a
 TPKT length under 7 closes the socket. Jobs on one connection are answered in order.
 
+Each connection queues at most 64 jobs. With 64 waiting the server stops reading the socket (TCP
+back-pressure, so a pipelining client is slowed, not dropped); if the queue is still full 500 ms
+later the connection is closed. Clients that keep to the negotiated AmQ (at most 16) never get near it.
+
 ## 2. Connection setup
 
 The called TSAP's first byte is the connection type (1 PG, 2 OP, 3 S7 Basic; others refused); its
@@ -32,7 +36,7 @@ last byte is rack (top 3 bits) and slot (low 5 bits). Rack must be 0 and the slo
 |---|---|
 | Setup Communication `0xF0` | PDU = min(request, `maxPdu`); AmQ caller / callee = min(request, `amq`) |
 | Read Var `0x04` | items with syntax `0x12 0x0A 0x10` (S7ANY); one return code per item; odd-length items padded except the last |
-| Write Var `0x05` | as Read Var; one return code byte per item |
+| Write Var `0x05` | as Read Var; one return code byte per item; each item all or nothing (§5) |
 | PI start `0x28` / stop `0x29` | 300 persona only: `P_PROGRAM` start puts the CPU in RUN, stop puts it in STOP |
 | anything else | header error 0x81/0x04 |
 
@@ -40,6 +44,14 @@ Item transport sizes: BIT (count must be 1), BYTE, CHAR, WORD, INT, DWORD, DINT,
 TIME, S5TIME, DT, COUNTER, TIMER. Response transport sizes: BIT 0x03, byte/word types 0x04, INT /
 DINT / TIME 0x05, REAL 0x07, COUNTER / TIMER 0x09. Lengths are in bytes for 0x03, 0x07 and 0x09,
 in bits otherwise. A byte access with a bit offset in the address gets item code 0x05.
+
+Every job is checked before anything is done: the S7 header's parameter and data lengths must fit in
+the frame, the parameter section must hold the declared item specs, and a Write Var data section
+must hold every item's declared data; otherwise header error 0x84/0x04 and nothing is written (a
+two-item write whose second item is cut short writes neither). A job (other than Setup
+Communication) larger than the negotiated PDU gets header error 0x85/0x00, as an oversize reply
+does. Read Var takes as many items as fit in the PDU: 31 two-byte items at PDU 960, but at most 19
+item specs fit in a 240-byte request.
 
 ## 4. Userdata (ROSCTR 7)
 
@@ -73,9 +85,11 @@ service answers error 0x8104.
 | `0x1D` / `0x1C` | T / C | 300 persona only; one word per timer / counter number |
 
 `tag.address = { area, db?, offset, bit?, type, length? }`. Every core value change is encoded into
-the memory image, so a read spanning several tags returns the bytes a CPU would. A write lands in
-the image, then each tag it touches is decoded and handed to the core. Bytes no tag covers keep
-what was written.
+the memory image, so a read spanning several tags returns the bytes a CPU would. A write item is
+all or nothing: its bytes go to a scratch copy, every tag they touch is decoded and checked there
+(writable; inside `tag.range` when setting `writeRangeCheck` is on), and only then are the bytes
+and all the tag values committed. If the core still refuses a tag, the bytes and the tags already
+written are put back, and the item answers 0x03. Bytes no tag covers keep what was written.
 
 ## 6. Data types
 
@@ -93,6 +107,11 @@ DTL and WSTRING not on 300, T / C only on 300). Overlapping tags are rejected.
 | range past the end of the area | item 0x05 |
 | DB marked `optimized` | item `optimizedDbError` (0x05, or 0x0A) |
 | DB marked `writeProtected`, or a write touching a read-only tag | item 0x03 |
+| write value outside `tag.range` with setting `writeRangeCheck: true` (off by default: a CPU takes any value its type holds) | item 0x03 |
+| header lengths past the frame, too few item specs or data bytes for the items declared | header error 0x84/0x04, nothing written |
+| job larger than the negotiated PDU | header error 0x85/0x00, nothing written |
+| short userdata parameters / SZL request | userdata error 0x8404 |
+| 64 jobs queued on one connection for 500 ms | connection closed |
 | write data length differs from the item | item 0x07 |
 | unsupported item syntax / transport size | item 0x05 / 0x06 |
 | T / C on 1200 / 1500 | item 0x0A |
@@ -104,6 +123,11 @@ DTL and WSTRING not on 300, T / C only on 300). Overlapping tags are rejected.
 | comm loss / flap | connections dropped; refuse: new connections closed at once |
 | latency | every reply delayed |
 | protocol error | jobs answer header error 0x85/0x00; userdata error 0x8500 (Setup Communication still works) |
+
+Refused write items (S7comm and OPC UA) are counted per address. The first refusal for an address
+is written to the console at once; repeats are summed into one line every 10 s. Counts since start,
+with malformed / oversize request counts and each connection's queue, are at
+`GET /api/s7/status` (on the HTTP port).
 
 ## 8. Built-in OPC UA server
 
@@ -131,7 +155,14 @@ Optimized DBs are exposed here; SIM-area control tags are not.
 | DATE, DT, DTL | DateTime |
 | CHAR, STRING, WSTRING | String |
 
-Device rename or a tag table change restarts the server (about 0.5 s). Faults: power off closes
+Writes refused: read-only tag BadNotWritable; value outside `tag.range` with `writeRangeCheck`
+on BadOutOfRange; wrong type or array shape BadTypeMismatch; array element past the end
+BadIndexRangeInvalid; comm loss BadCommunicationError.
+
+A tag table change or a DB rename updates the address space in place: only the nodes of tags that
+were added, removed or changed are replaced, so sessions and subscriptions on every other node carry
+on. A device rename or a CPU family change restarts the server (about 0.5 s), since the application
+URI changes. Faults: power off closes
 the endpoint; comm loss suspends the listener and reads go Bad; protocol error answers reads with
 BadCommunicationError.
 
@@ -153,6 +184,9 @@ Chosen defaults that a real CPU may report differently:
 - the contents of SZL `0x0000`, the `0x001C` records on a 1200 and their padding, and the raw
   `0x0131`, `0x0232` and `0x0424` bytes;
 - whether reads and writes succeed in STOP on a 1200 / 1500 (the sim answers them), and the item
-  code for a write-protected DB on a 1500.
+  code for a write-protected DB on a 1500;
+- the answer to a malformed job (header error 0x84/0x04) and to a job larger than the PDU
+  (0x85/0x00, as for an oversize reply), and what a CPU does to a client that floods its job queue
+  (the sim stops reading, then closes after 500 ms).
 
 Each is a setting or a single constant in the code, so it can be corrected without changing the rest.

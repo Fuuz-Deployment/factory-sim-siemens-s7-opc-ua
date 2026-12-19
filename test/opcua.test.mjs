@@ -197,3 +197,49 @@ test('315-2 PN/DP: no OPC UA server (a real 315 has none)', async () => {
   assert.equal(p300.opcua.port, 0, 'never bound');
   assert.ok(!JSON.stringify(await p300.api('GET', '/api/meta')).includes('opc.tcp'), 'no OPC UA endpoint line');
 });
+
+test('1516: write refusals map to their reasons: BadNotWritable, BadOutOfRange (writeRangeCheck), BadTypeMismatch', async () => {
+  const c = await ua(p1500);
+  try {
+    assert.equal(await c.write(N('"Line"."Speed"'), DataType.Float, 1), StatusCodes.BadNotWritable);
+    assert.equal(await c.write(N('"Line"."SpeedSetpoint"'), DataType.Float, 500), StatusCodes.Good, 'no range check by default (as a CPU)');
+    p1500.sim.setSettings({ writeRangeCheck: true });
+    assert.equal(await c.write(N('"Line"."SpeedSetpoint"'), DataType.Float, 150), StatusCodes.Good);
+    assert.equal(await c.write(N('"Line"."SpeedSetpoint"'), DataType.Float, 500), StatusCodes.BadOutOfRange, 'range 0..200');
+    assert.equal(p1500.sim.get('SpeedSP').value, 150);
+    assert.equal(await c.write(N('"Line"."SpeedSetpoint"'), DataType.String, 'fast'), StatusCodes.BadTypeMismatch);
+    const st = await p1500.api('GET', '/api/s7/status');
+    const e = st.rejectedWrites.addresses.find(x => x.protocol === 'OPC UA' && x.address === N('"Line"."SpeedSetpoint"'));
+    assert.ok(e && /BadOutOfRange/.test(e.lastReason), JSON.stringify(st.rejectedWrites));
+    assert.equal(st.opcua.running, true);
+  } finally { p1500.sim.setSettings({ writeRangeCheck: false }); await c.close(); }
+});
+
+test('1516: a tag table change updates the address space in place; sessions and subscriptions on unchanged nodes carry on', async () => {
+  const c = await ua(p1500);
+  try {
+    const sub = await c.session.createSubscription2({ requestedPublishingInterval: 100, requestedMaxKeepAliveCount: 10, publishingEnabled: true });
+    const mi = await sub.monitor({ nodeId: N('"Analog"."Pressure"'), attributeId: AttributeIds.Value }, { samplingInterval: 100, queueSize: 10, discardOldest: true }, TimestampsToReturn.Both);
+    let changes = 0, bad = 0;
+    mi.on('changed', dv => { if (dv.statusCode === StatusCodes.Good) { changes++; } else { bad++; } });
+    assert.equal(await until(() => changes >= 2, 6000), true, 'subscription running');
+    let closed = false;
+    c.session.on('session_closed', () => { closed = true; });
+    const seq0 = p1500.sim.log.seq;
+    const restarts = () => p1500.sim.log.since(seq0).filter(x => /OPC UA server restarting/.test(x.summary)).length;
+    p1500.sim.addTag({ id: 'HardeningProbe', name: 'HardeningProbe', dataType: 'int16', writable: true, address: { area: 'M', offset: 600, type: 'INT' } });
+    assert.equal(await until(async () => (await c.read(N('"HardeningProbe"'))).statusCode === StatusCodes.Good, 3000), true, 'new node appears on the same session');
+    assert.equal(await c.write(N('"HardeningProbe"'), DataType.Int16, 42), StatusCodes.Good);
+    assert.equal(p1500.sim.get('HardeningProbe').value, 42);
+    const n0 = changes;
+    assert.equal(await until(() => changes >= n0 + 2, 6000), true, 'subscription on an unchanged node still delivers');
+    p1500.sim.removeTag('HardeningProbe');
+    assert.equal(await until(async () => (await c.read(N('"HardeningProbe"'))).statusCode === StatusCodes.BadNodeIdUnknown, 3000), true, 'removed node gone');
+    assert.equal(closed, false, 'session not closed');
+    assert.equal(bad, 0, 'no Bad notifications on the unchanged node');
+    assert.equal(restarts(), 0, 'no server restart');
+    assert.ok(p1500.sim.log.since(seq0).some(x => /OPC UA address space updated/.test(x.summary)), 'in-place update logged');
+    assert.equal(await c.value(N('"Line"."State"')), p1500.sim.get('State').value);
+    await sub.terminate();
+  } finally { await c.close(); }
+});

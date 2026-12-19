@@ -11,14 +11,19 @@
  *            and Inputs / Outputs / Memory (ns=3;s=Inputs …) for I (and PE) / Q (and PA) / M tags;
  *            on a 300-family persona (OPC UA forced on) also Timers / Counters.
  *   values   read from the S7comm server's memory image (the same bytes a PUT/GET client reads)
- *   writes   writable tags only → sim.write(id, v, 'client') → the memory image (S7comm sees it)
+ *   writes   writable tags only → sim.write(id, v, 'client') → the memory image (S7comm sees it).
+ *            Refusals: read-only BadNotWritable, value outside the tag range (setting writeRangeCheck)
+ *            BadOutOfRange, wrong type or array shape BadTypeMismatch, array element past the end
+ *            BadIndexRangeInvalid, comm loss BadCommunicationError.
+ *   changes  sync() adds, removes and replaces only the nodes whose tag changed; every other node
+ *            (and the subscriptions on it) stays as it is.
  *
  * Optimized DBs are exposed (a real CPU exposes optimized DBs over OPC UA, unlike S7comm).
  * SIM-area (simulator control) tags are not exposed.
  */
 import * as opcua from 'node-opcua';
 import { decodeTag } from '../s7/types.mjs';
-import { AREA_OF } from '../s7/memory.mjs';
+import { AREA_OF, rangeError } from '../s7/memory.mjs';
 
 const { DataType, DataValue, Variant, VariantArrayType, StatusCodes, makeEUInformation } = opcua;
 
@@ -87,12 +92,14 @@ const fromHiLo = (x, signed) => {
 };
 
 export class S7Nodes {
-  constructor(sim, mem, addressSpace, { ns, onWrite } = {}) {
+  constructor(sim, mem, addressSpace, { ns, onWrite, rejects } = {}) {
     this.sim = sim;
     this.mem = mem;
     this.as = addressSpace;
     this.ns = ns;
     this.onWrite = onWrite;
+    this.rejects = rejects;
+    this.sigs = new Map();      /* tag id → what its node was built from */
     this.objects = new Map();   /* node id string → object node */
     this.vars = new Map();      /* tag id → variable node */
     this.ids = new Map();       /* tag id → node id string */
@@ -116,34 +123,79 @@ export class S7Nodes {
     const objects = this.as.rootFolder.objects;
     this.plc = this.folder('PLC', deviceName, objects);
     this.dbFolder = this.folder('DataBlocksGlobal', 'DataBlocksGlobal', this.plc);
+    return this.sync();
+  }
+
+  /* what a tag's nodes are built from: a change here means delete and re-add them */
+  signature(t, sid) {
+    return JSON.stringify([sid, t.name, t.description, t.unit, t.range, t.dataType, t.arrayLength || 0, !!t.writable, t.address]);
+  }
+
+  /*
+   * Bring the address space in step with the tag table and DB names, touching only what changed.
+   * Returns { added, removed } counts.
+   */
+  sync() {
     const dbNames = new Map((this.sim.cfg.settings?.dbs || []).map(d => [+d.number, d.name]));
+    const want = new Map();
     for (const t of this.sim.tags()) {
       const a = t.address || {};
       if (!AREA_OF[a.area]) { continue; }
       const sid = nodeIdString(t, dbNames.get(+a.db));
-      if (!sid) { continue; }
-      let parent;
-      let leaf;
-      if (a.area === 'DB') {
-        const p = parseSymbol(t.name);
-        const block = p.block || dbNames.get(+a.db) || 'DB' + a.db;
-        const members = p.block ? p.members : [{ name: t.id }];
-        parent = this.child(q(block), block, this.dbFolder, `DB${a.db}`);
-        let path = q(block);
-        for (const mm of members.slice(0, -1)) {
-          path += '.' + q(mm.name);
-          parent = this.child(path, mm.name, parent);
-          if (mm.index) { path += `[${mm.index.join(',')}]`; parent = this.child(path, `${mm.name}[${mm.index.join(',')}]`, parent); }
-        }
-        leaf = members[members.length - 1];
-        leaf = leaf.index ? `${leaf.name}[${leaf.index.join(',')}]` : leaf.name;
-      } else {
-        const f = FOLDER_OF[AREA_OF[a.area]];
-        parent = this.folder(f, f, this.plc);
-        leaf = sid.replace(/^"|"$/g, '');
-      }
-      this.addVar(t, sid, leaf, parent);
+      if (sid) { want.set(t.id, { t, sid, sig: this.signature(t, sid) }); }
     }
+    let removed = 0, added = 0;
+    for (const id of [...this.vars.keys()]) {
+      if (want.get(id)?.sig === this.sigs.get(id)) { continue; }
+      try { this.as.deleteNode(this.vars.get(id)); } catch { /* already gone */ }
+      this.vars.delete(id); this.ids.delete(id); this.sigs.delete(id);
+      removed++;
+    }
+    if (removed) { this.prune(); }
+    for (const [id, { t, sid, sig }] of want) {
+      if (this.vars.has(id)) { continue; }
+      this.place(t, sid, dbNames);
+      this.sigs.set(id, sig);
+      added++;
+    }
+    return { added, removed };
+  }
+
+  /* drop DB / member objects left without children (the fixed folders stay) */
+  prune() {
+    const fixed = new Set(['PLC', 'DataBlocksGlobal', ...Object.values(FOLDER_OF)]);
+    for (const id of [...this.objects.keys()].sort((a, b) => b.length - a.length)) {
+      if (fixed.has(id)) { continue; }
+      const node = this.objects.get(id);
+      if (node.getComponents().length || node.getFolderElements?.().length) { continue; }
+      try { this.as.deleteNode(node); } catch { /* gone */ }
+      this.objects.delete(id);
+    }
+  }
+
+  place(t, sid, dbNames) {
+    const a = t.address;
+    let parent;
+    let leaf;
+    if (a.area === 'DB') {
+      const p = parseSymbol(t.name);
+      const block = p.block || dbNames.get(+a.db) || 'DB' + a.db;
+      const members = p.block ? p.members : [{ name: t.id }];
+      parent = this.child(q(block), block, this.dbFolder, `DB${a.db}`);
+      let path = q(block);
+      for (const mm of members.slice(0, -1)) {
+        path += '.' + q(mm.name);
+        parent = this.child(path, mm.name, parent);
+        if (mm.index) { path += `[${mm.index.join(',')}]`; parent = this.child(path, `${mm.name}[${mm.index.join(',')}]`, parent); }
+      }
+      leaf = members[members.length - 1];
+      leaf = leaf.index ? `${leaf.name}[${leaf.index.join(',')}]` : leaf.name;
+    } else {
+      const f = FOLDER_OF[AREA_OF[a.area]];
+      parent = this.folder(f, f, this.plc);
+      leaf = sid.replace(/^"|"$/g, '');
+    }
+    this.addVar(t, sid, leaf, parent);
   }
 
   wireOf(id) {
@@ -209,14 +261,26 @@ export class S7Nodes {
     });
   }
 
+  /* throws an Error with .status (a StatusCode) on a refusal */
   write(t, uaValue, element) {
+    const fail = (status, msg) => { const e = new Error(msg); e.status = status; throw e; };
+    const cur = this.sim.get(t.id);
+    if (!cur) { fail(StatusCodes.BadNodeIdUnknown, 'tag is gone'); }
+    if (t.arrayLength && element === undefined && Array.isArray(uaValue) === false && !(uaValue && typeof uaValue === 'object' && typeof uaValue.length === 'number')) {
+      fail(StatusCodes.BadTypeMismatch, `array of ${t.arrayLength} expected`);
+    }
+    if (element !== undefined && (element < 0 || element >= (t.arrayLength || 0))) { fail(StatusCodes.BadIndexRangeInvalid, `element ${element}`); }
     let v = this.coreValue({ ...t, arrayLength: element === undefined ? t.arrayLength : 0 }, uaValue);
     if (element !== undefined) {
-      const all = this.sim.get(t.id).value.slice();
+      const all = cur.value.slice();
       all[element] = v;
       v = all;
     }
-    this.sim.write(t.id, v, 'client');
+    const bad = rangeError(t, v, this.sim.cfg.settings || {});
+    if (bad) { fail(StatusCodes.BadOutOfRange, bad); }
+    try { this.sim.write(t.id, v, 'client'); } catch (e) {
+      fail(e.status === 403 ? StatusCodes.BadNotWritable : e.status === 404 ? StatusCodes.BadNodeIdUnknown : StatusCodes.BadTypeMismatch, e.message);
+    }
   }
 
   addVar(t, sid, browseName, parent) {
@@ -229,8 +293,10 @@ export class S7Nodes {
         this.onWrite?.(t, null);
         callback(null, StatusCodes.Good);
       } catch (e) {
+        const status = e.status && typeof e.status === 'object' ? e.status : StatusCodes.BadTypeMismatch;
         this.onWrite?.(t, e);
-        callback(null, e.status === 403 ? StatusCodes.BadNotWritable : StatusCodes.BadTypeMismatch);
+        this.rejects?.add('OPC UA', 'ns=3;s=' + sid + (element === undefined ? '' : `[${element}]`), `${status.name} ${e.message}`);
+        callback(null, status);
       }
     } : undefined);
     const base = {

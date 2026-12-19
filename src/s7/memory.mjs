@@ -5,9 +5,11 @@
  * peripheral views of the I / Q images (area 0x80 on the wire reads I and writes Q).
  * Every core value change is encoded into its bytes, so a client read is a plain buffer copy and
  * a byte-range read spanning several tags (as Optix and Kepware do) returns exactly what a CPU
- * would. A client write lands in the buffer, then every tag it touches is decoded and handed to
- * the core (sim.write(id, v, 'client')). Bytes no tag covers keep whatever was written, like
- * unused DB space on a real CPU.
+ * would. A client write is all or nothing: the bytes are applied to a scratch copy, every tag they
+ * touch is decoded and checked there (writable, and in range when setting writeRangeCheck is on),
+ * and only then are the bytes and the tag values committed (sim.write(id, v, 'client')). If the core
+ * still refuses one, the bytes and the tags already written are put back. Bytes no tag covers keep
+ * whatever was written, like unused DB space on a real CPU.
  */
 import { encodeTag, decodeTag, extentOf } from './types.mjs';
 
@@ -15,6 +17,22 @@ export const AREA_OF = { DB: 'DB', M: 'M', I: 'I', Q: 'Q', PE: 'I', PA: 'Q', T: 
 export const DEFAULT_AREAS = { M: 1024, I: 1024, Q: 1024, T: 256, C: 256 };
 
 const keyOf = (area, db) => (area === 'DB' ? 'DB' + db : area);
+
+/*
+ * Why a value may not be written to a tag, or null. Only the range: with setting writeRangeCheck on,
+ * a numeric value outside tag.range { min, max } is refused (a real CPU takes any value its type
+ * holds, so this is off by default). Used by S7comm and OPC UA writes alike.
+ */
+export function rangeError(tag, value, settings = {}) {
+  if (!settings.writeRangeCheck || !tag.range) { return null; }
+  const lo = tag.range.min, hi = tag.range.max;
+  const has = x => x !== undefined && x !== null && x !== '' && Number.isFinite(+x);
+  for (const v of Array.isArray(value) ? value : [value]) {
+    if (typeof v !== 'number') { continue; }
+    if ((has(lo) && v < +lo) || (has(hi) && v > +hi)) { return `${v} outside ${has(lo) ? lo : '-inf'}..${has(hi) ? hi : 'inf'}`; }
+  }
+  return null;
+}
 
 export class Memory {
   constructor(sim) { this.sim = sim; this.rebuild(); }
@@ -53,11 +71,11 @@ export class Memory {
   }
 
   /* T/C tags are stored as words at number*2; their address offset is the number. */
-  _bufFor(w) {
+  _bufFor(w, buf) {
     const area = this.areas.get(w.key);
     if (!area) { return null; }
-    if (area.words) { return { buf: area.buf, tag: { ...w.tag, address: { ...w.tag.address, offset: w.start } } }; }
-    return { buf: area.buf, tag: w.tag };
+    if (area.words) { return { buf: buf || area.buf, tag: { ...w.tag, address: { ...w.tag.address, offset: w.start } } }; }
+    return { buf: buf || area.buf, tag: w.tag };
   }
 
   encode(id) {
@@ -87,21 +105,44 @@ export class Memory {
   tagsIn(key, start, end) { return this.wire.filter(w => w.key === key && w.start < end && w.end > start); }
 
   /*
-   * Apply a client write. Refuses (0x03) when it touches a tag the device marks read-only.
-   * bit: undefined for byte writes, else the bit number (len 1).
+   * Apply a client write, all or nothing. bit: undefined for byte writes, else the bit number (len 1).
+   * Returns { code } with the S7 item return code (0xFF success), plus { why, tag } on a refusal.
+   * A refusal leaves the memory image and every tag value as they were.
    */
   write(area, db, start, data, bit) {
     const len = bit === undefined ? data.length : 1;
     const r = this.resolve(area, db, start, len, { write: true });
-    if (r.code) { return r.code; }
+    if (r.code) { return { code: r.code, why: r.code === 0x03 ? 'DB is write-protected' : r.code === 0x0A ? 'object does not exist' : 'address out of range' }; }
     const hit = this.tagsIn(r.key, start, start + len).filter(w => bit === undefined || w.tag.address.type !== 'BOOL' || this._bitTouches(w.tag, start, bit));
-    if (hit.some(w => !w.tag.writable)) { return 0x03; }
-    if (bit === undefined) { data.copy(r.buf, r.off); } else { const m = 1 << bit; r.buf[r.off] = data[0] & 1 ? (r.buf[r.off] | m) : (r.buf[r.off] & ~m); }
+    const ro = hit.find(w => !w.tag.writable);
+    if (ro) { return { code: 0x03, why: `tag ${ro.tag.id} is read-only`, tag: ro.tag.id }; }
+    const put = buf => { if (bit === undefined) { data.copy(buf, r.off); } else { const m = 1 << bit; buf[r.off] = data[0] & 1 ? (buf[r.off] | m) : (buf[r.off] & ~m); } };
+    /* 1. decode and check every touched tag from a scratch copy */
+    const scratch = Buffer.from(r.buf);
+    put(scratch);
+    const plan = [];
     for (const w of hit) {
-      const b = this._bufFor(w);
-      try { this.sim.write(w.tag.id, decodeTag(b.buf, b.tag), 'client'); } catch { return 0x03; }
+      if (!this.sim.get(w.tag.id)) { return { code: 0x03, why: `tag ${w.tag.id} is gone`, tag: w.tag.id }; }
+      const b = this._bufFor(w, scratch);
+      let v;
+      try { v = decodeTag(b.buf, b.tag); } catch (e) { return { code: 0x03, why: `tag ${w.tag.id}: ${e.message}`, tag: w.tag.id }; }
+      const bad = rangeError(w.tag, v, this.settings());
+      if (bad) { return { code: 0x03, why: `tag ${w.tag.id}: ${bad}`, tag: w.tag.id }; }
+      plan.push({ id: w.tag.id, v });
     }
-    return 0xFF;
+    /* 2. commit the bytes and the values; undo both if the core still refuses one */
+    const saved = Buffer.from(r.buf.subarray(r.off, r.off + len));
+    put(r.buf);
+    const done = [];
+    for (const x of plan) {
+      const prev = this.sim.get(x.id).value;
+      try { this.sim.write(x.id, x.v, 'client'); done.push({ id: x.id, prev }); } catch (e) {
+        saved.copy(r.buf, r.off);
+        for (const d of done.reverse()) { try { this.sim.write(d.id, d.prev, 'rollback'); } catch { /* tag gone meanwhile */ } }
+        return { code: 0x03, why: `tag ${x.id}: ${e.message}`, tag: x.id };
+      }
+    }
+    return { code: 0xFF };
   }
 
   _bitTouches(tag, byte, bit) {

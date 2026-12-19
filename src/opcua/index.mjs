@@ -8,7 +8,9 @@
  *              ns=3 http://www.siemens.com/simatic-s7-opcua (every PLC tag; nodes.mjs)
  *   on / off   settings.opcua (true / false); unset = on for family 1500 / 1200, off for 300
  *   values     live from the S7comm server's memory image, so S7comm writes show here and back
- *   restart    device rename, tag table change, DB list change: the server restarts (~0.5 s)
+ *   changes    tag table or DB names: the address space is updated in place (only changed nodes are
+ *              replaced; sessions and subscriptions on the others carry on). Device rename or
+ *              family change: the server restarts (~0.5 s), as the application URI changes.
  *   faults     power off: endpoint closed; comm loss / flap: listener suspended, channels dropped,
  *              reads Bad while down; refuse: new connections refused; latency: requests delayed;
  *              protocol error: reads BadCommunicationError at the fault's rate. CPU STOP: values freeze.
@@ -32,19 +34,20 @@ export const opcuaEnabled = s => (s?.opcua === undefined || s?.opcua === null ? 
 const ownIps = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
 
 export class S7OpcuaServer {
-  constructor(sim, mem, { port = 4840, host, pkiDir, altHosts = [], advertised = [], version = '0.0.0' } = {}) {
-    Object.assign(this, { sim, mem, port, host, pkiDir, altHosts, advertised, version });
+  constructor(sim, mem, { port = 4840, host, pkiDir, altHosts = [], advertised = [], version = '0.0.0', rejects = null } = {}) {
+    Object.assign(this, { sim, mem, port, host, pkiDir, altHosts, advertised, version, rejects });
     this.server = null;
     this.nodes = null;
     this.sessions = new Map();
     this.queue = Promise.resolve();
     this.suspended = false;
     this.restartTimer = null;
+    this.syncTimer = null;
     this.handlers = {
       link: l => this.serial(() => this.applyLink(l)),
       device: e => { if (e.changed.some(k => ['name', 'identity', '*'].includes(k))) { this.restartSoon('device ' + e.changed.join(', ')); } },
       settings: e => this.serial(() => this.applySettings(e)),
-      structure: () => this.restartSoon('tag table changed')
+      structure: () => this.syncSoon('tag table changed')
     };
     for (const [ev, fn] of Object.entries(this.handlers)) { sim.on(ev, fn); }
   }
@@ -62,8 +65,19 @@ export class S7OpcuaServer {
   stop() { return this.serial(() => this._stop()); }
   async close() {
     clearTimeout(this.restartTimer);
+    clearTimeout(this.syncTimer);
     for (const [ev, fn] of Object.entries(this.handlers)) { this.sim.off(ev, fn); }
     await this.stop();
+  }
+
+  /* update the address space in place (debounced: an import emits one event per tag) */
+  syncSoon(why) {
+    clearTimeout(this.syncTimer);
+    this.syncTimer = setTimeout(() => this.serial(async () => {
+      if (!this.server || !this.nodes) { return; }
+      const r = this.nodes.sync();
+      if (r.added || r.removed) { this.sim.log.add({ dir: 'info', summary: `OPC UA address space updated (${why}): ${r.removed} node${r.removed === 1 ? '' : 's'} removed, ${r.added} added` }); }
+    }), 50);
   }
 
   restartSoon(why) {
@@ -79,7 +93,8 @@ export class S7OpcuaServer {
   async applySettings({ settings, prev }) {
     const was = opcuaEnabled(prev), now = opcuaEnabled(settings);
     if (was !== now) { if (now) { await this._start(); } else { await this._stop(); this.sim.log.add({ dir: 'info', summary: 'OPC UA server off' }); } return; }
-    if (now && (JSON.stringify(prev?.dbs) !== JSON.stringify(settings?.dbs) || String(prev?.family) !== String(settings?.family))) { this.restartSoon('settings'); }
+    if (now && String(prev?.family) !== String(settings?.family)) { this.restartSoon('CPU family'); return; }
+    if (now && JSON.stringify(prev?.dbs) !== JSON.stringify(settings?.dbs)) { this.syncSoon('DB list'); }
   }
 
   async _start() {
@@ -118,7 +133,7 @@ export class S7OpcuaServer {
     const ns = as.registerNamespace(NS_S7);
     if (di.index !== 2 || ns.index !== 3) { throw new Error(`namespace indexes ${di.index} / ${ns.index}, expected 2 / 3`); }
     this.nodes = new S7Nodes(this.sim, this.mem, as, {
-      ns, onWrite: (t, err) => { if (this.sim.log.on) { this.sim.log.add({ dir: err ? 'error' : 'out', summary: `OPC UA write ${t.name}: ${err ? err.message : 'Good'}` }); } }
+      ns, rejects: this.rejects, onWrite: (t, err) => { if (this.sim.log.on) { this.sim.log.add({ dir: err ? 'error' : 'out', summary: `OPC UA write ${t.name}: ${err ? err.message : 'Good'}` }); } }
     });
     this.nodes.build(d.name);
     this.hookServer(server);
