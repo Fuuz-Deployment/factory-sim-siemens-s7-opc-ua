@@ -30,7 +30,7 @@ const QUIET = new Set(['PublishRequest', 'RepublishRequest']);
 
 export const opcuaEnabled = s => (s?.opcua === undefined || s?.opcua === null ? String(s?.family || '1500') !== '300' : s.opcua !== false && s.opcua !== 'false');
 
-/* the host's own IPv4 addresses (the container IP on plant-floor), advertised as endpoint hosts */
+/* the host's own IPv4 addresses, advertised as endpoint hosts */
 const ownIps = () => Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address);
 
 export class S7OpcuaServer {

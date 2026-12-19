@@ -6,15 +6,28 @@
   "ports": [
     7041,
     102,
-    4941,
-    7042,
-    10242,
-    4942
+    4941
   ],
   "short": "SiemensS7",
   "needs": [],
   "bundles": [
     "mes-developer",
     "protocols"
-  ]
+  ],
+  "env": {
+    "PRESET": "siemens-1516-3pn",
+    "PROTOCOL_PORT": "102",
+    "ADVERTISE_HOST": "localhost",
+    "ADVERTISE_PORT": "102",
+    "OPCUA_PORT": "4941",
+    "OPCUA_ADVERTISE_PORT": "4941"
+  },
+  "fuuz": {
+    "package": "Plant Sim Siemens S7 (OPC UA)",
+    "packageVersion": "1.1.3",
+    "dashboardRoute": "/simsS7/plantSimSiemensS7Dashboard",
+    "devices": [
+      "simsS7Opcua"
+    ]
+  }
 }

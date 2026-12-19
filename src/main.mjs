@@ -18,7 +18,7 @@ const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.ur
 const PROTOCOL_PORT = +(process.env.PROTOCOL_PORT || 102);
 const ADVERTISE = process.env.ADVERTISE_HOST || 'localhost';
 const ADVERTISE_PORT = process.env.ADVERTISE_PORT || PROTOCOL_PORT;
-/* built-in OPC UA server (1500 / 1200): OPCUA_PORT, OPCUA_ADVERTISE_PORT (Docker host port), OPCUA_ALT_HOSTS, OPCUA_ADVERTISED_ENDPOINTS */
+/* built-in OPC UA server (1500 / 1200): OPCUA_PORT, OPCUA_ADVERTISE_PORT (the port clients see, default OPCUA_PORT), OPCUA_ALT_HOSTS, OPCUA_ADVERTISED_ENDPOINTS */
 const OPCUA_PORT = +(process.env.OPCUA_PORT || 4840);
 const OPCUA_ADVERTISE_PORT = process.env.OPCUA_ADVERTISE_PORT || OPCUA_PORT;
 const list = v => String(v || '').split(',').map(x => x.trim()).filter(Boolean);
