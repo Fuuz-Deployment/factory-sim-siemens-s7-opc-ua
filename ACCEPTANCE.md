@@ -1,11 +1,12 @@
 # s7-siemens: acceptance checklist
 
-Run on the host with the stack up (`docker compose up -d` from `sims/`). Record pass / fail and any
-difference from a real CPU. Default devices: `s7-1516` 172.30.0.41 (host 102, UI 7041) and `s7-1215c`
-172.30.0.42 (host 10242, UI 7042).
+Run on the host with the simulator on (the fuuz-sim app runs both: the 1516 on S7comm 102, OPC UA 4941, UI 7041,
+and the 1215C on S7comm 10242, OPC UA 4942, UI 7042). Record
+pass / fail and any difference from a real CPU. The Fuuz gateway runs in Docker and reaches them at
+`host.docker.internal`.
 
 ## Fuuz gateway (S7 connector)
-- [ ] Gateway on the `plant-floor` network connects to 172.30.0.41:102, rack 0, slot 1. The UI's Clients tab shows it with TSAP, connection type and PDU.
+- [ ] Gateway connects to host.docker.internal:102, rack 0, slot 1. The UI's Clients tab shows it with TSAP, connection type and PDU.
 - [ ] Same with slot 0. Slot 2 is refused (Log: "COTP CR refused").
 - [ ] Reads, one tag of each type: `DB1.DBX0.0` (BOOL), `DB1.DBW2` (INT), `DB1.DBD4` (REAL), `DB1.DBD12` (DINT), `DB1` STRING at the ProductCode offset, `DB1` LREAL EnergyTotal, `MW10`, `M0.5`, `I0.0`, `Q0.1`, `IW64`, `DB20` RawInputs array.
 - [ ] Values match the Tags page; Speed, counts and motor currents move.
@@ -15,7 +16,7 @@ difference from a real CPU. Default devices: `s7-1516` 172.30.0.41 (host 102, UI
 - [ ] "PUT/GET switched off" scenario: tags go bad for two minutes, then recover without reconnecting by hand.
 - [ ] "CPU goes to STOP": values freeze, then resume.
 - [ ] Rename the device: does the connector show the new name anywhere (most read no identity)?
-- [ ] 1215C at 172.30.0.42: PDU 240; a large DB read is split by the connector without errors.
+- [ ] 1215C at host.docker.internal:10242: PDU 240; a large DB read is split by the connector without errors.
 
 ## Independent tools
 - [ ] `nmap --script s7-info -p 102 <host>`: Module `6ES7 516-3AN02-0AB0`, Basic Hardware, Version 2.9.2, System Name, Module Type, Serial (`S V-…`), Copyright.

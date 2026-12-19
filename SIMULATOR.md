@@ -14,12 +14,15 @@ refuse a slot, cap the PDU, answer STOP or return the PUT/GET-off error.
 ```
 node src/main.mjs                                  # UI http://localhost:8080, S7comm on :102 (PROTOCOL_PORT), OPC UA opc.tcp://localhost:4840 (OPCUA_PORT)
 PRESET=siemens-1215c PROTOCOL_PORT=10242 OPCUA_PORT=4942 node src/main.mjs
-npm test                                           # nodeS7 + python-snap7 (sims/.venv-test) + raw frames + node-opcua client
+npm test                                           # nodeS7 + python-snap7 (.venv-test or SIMS_PYTHON) + raw frames + node-opcua client
 npm run make-preset                                # regenerate presets/ from tools/make-preset.mjs
 ```
-Docker (from `sims/`): `docker compose up -d --build            # from source, on the plant-floor network
-`s7-1516` (172.30.0.41, host 102, OPC UA 4941, UI 7041) and `s7-1215c` (172.30.0.42, host 10242, OPC UA 4942, UI 7042).
-On the plant-floor network the OPC UA endpoints are `opc.tcp://172.30.0.41:4840` and `opc.tcp://172.30.0.42:4840`.
+Node.js 22 or later; `npm ci` first. `npm start` runs `src/launch.mjs`, which runs several PLCs in one process
+(`INSTANCES`, `<ID>_<NAME>` overrides; see the README). In the fuuz-sim app it runs two, with `install/sim.json`'s
+environment: `s7-1516` (UI http://localhost:7041, S7comm 102, OPC UA `opc.tcp://localhost:4941`) and `s7-1215c`
+(UI http://localhost:7042, S7comm 10242, OPC UA `opc.tcp://localhost:4942`). The Fuuz gateway runs in Docker and
+reaches them at `host.docker.internal`. Ports below 1024 (S7comm's 102) need extra rights on Linux; set the
+S7comm port to a higher one there.
 
 ## Presets
 | Preset | Persona | Slots | PDU / AmQ | OPC UA | Notes |
@@ -129,7 +132,7 @@ Motors 1-8 (`m<n>Run`, `m<n>Fault`, `m<n>Speed`, `m<n>Current`, `m<n>Temp`): `ns
 
 ## Fuuz
 
-The Fuuz gateway has no S7comm driver, so the Fuuz package (`simsS7`, in `sims/fuuz/packages.json` and `sims/tools/fuuz-wire-extra.mjs`) reads the 1516 through this OPC UA server: an `opcuaClient` device at `opc.tcp://172.30.0.41:4840` with 24 of the [fuuz/opcua-nodes.json](fuuz/opcua-nodes.json) nodes (one OPC UA session per subscription on the gateway), and a live dashboard (`/simsS7/plantSimSiemensS7Dashboard`).
+The Fuuz gateway has no S7comm driver, so the Fuuz package (`simsS7`) reads the 1516 through this OPC UA server: an `opcuaClient` device at `opc.tcp://host.docker.internal:4941` with 24 of the [fuuz/opcua-nodes.json](fuuz/opcua-nodes.json) nodes (one OPC UA session per subscription on the gateway), and a live dashboard (`/simsS7/plantSimSiemensS7Dashboard`).
 
 ## Not simulated
 S7comm-Plus (symbolic / optimized access from TIA Portal, Kepware "S7 Plus", Ignition "Enhanced"
